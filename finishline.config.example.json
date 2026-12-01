@@ -1,0 +1,16 @@
+{
+  "root": "../..",
+  "maxDepth": 5,
+  "myOwners": [],
+  "domains": {
+    "_worktrees": "Worktrees"
+  },
+  "copies": ["**/evidence/**", "_scratch/**"],
+  "notes": [
+    { "label": "Now", "path": "NOW.md" }
+  ],
+  "stateNotes": null,
+  "editorCommand": "code",
+  "port": 47470,
+  "staleMinutes": 10
+}

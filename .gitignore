@@ -1,0 +1,5 @@
+# The scan cache, your triage and the running server's port/token live here. Local to this PC.
+data/
+node_modules/
+# Your own settings. Copy finishline.config.example.json to start.
+finishline.config.json

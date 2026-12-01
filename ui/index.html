@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="fl-token" content="__FL_TOKEN__">
+  <meta name="color-scheme" content="light dark">
+  <title>Finish Line</title>
+  <link rel="icon" href="/ui/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/ui/style.css">
+</head>
+<body>
+  <a class="skip" href="#list">Skip to the list</a>
+
+  <header class="top">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <h1>Finish Line</h1>
+      <span class="root" id="root" title="The folder being checked"></span>
+    </div>
+    <div class="check">
+      <span id="checked" class="checked" role="status"></span>
+      <button id="refresh" class="btn" type="button" title="Check every repo again (R)">Check again</button>
+      <button id="history" class="btn btn-quiet" type="button" aria-haspopup="dialog" title="What was changed here, and by whom">History</button>
+      <button id="help" class="btn btn-quiet" type="button" aria-haspopup="dialog" title="Keyboard shortcuts (?)">Keys</button>
+    </div>
+    <div id="progress" class="progress" hidden><span id="progress-bar"></span></div>
+  </header>
+
+  <div id="banner" class="banner" role="alert" hidden></div>
+
+  <main class="page">
+    <section class="lead" aria-labelledby="headline">
+      <p class="eyebrow">Read from git a moment ago, not from anyone's status notes</p>
+      <h2 id="headline" class="headline"></h2>
+      <p id="subline" class="subline"></p>
+    </section>
+
+    <div class="layout">
+      <section class="board" aria-label="Repositories">
+        <div class="controls">
+          <div class="tabs" id="tabs" role="group" aria-label="Which repos to show"></div>
+          <div class="filters">
+            <label class="search">
+              <span class="visually-hidden">Find a repo</span>
+              <input id="search" type="search" placeholder="Find a repo" autocomplete="off" spellcheck="false">
+              <kbd aria-hidden="true">/</kbd>
+            </label>
+            <label class="select">
+              <span class="visually-hidden">Area</span>
+              <select id="domain"></select>
+            </label>
+            <label class="select">
+              <span class="visually-hidden">Order</span>
+              <select id="sort">
+                <option value="stage">Furthest from done first</option>
+                <option value="recent">Recently touched first</option>
+                <option value="oldest">Longest untouched first</option>
+                <option value="name">By name</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <div class="track" id="track">
+          <div class="track-head" id="track-head"></div>
+          <div class="lanes">
+            <div class="band" aria-hidden="true"><span></span></div>
+            <ol id="list" class="rows" tabindex="-1"></ol>
+          </div>
+          <div id="empty" class="empty" hidden></div>
+        </div>
+        <div id="bulk" class="bulk"></div>
+      </section>
+
+      <aside class="notes" id="notes" aria-label="What your notes say"></aside>
+    </div>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <dialog id="keys" class="keys">
+    <h2>Keyboard</h2>
+    <dl>
+      <div><dt><kbd>J</kbd> <kbd>K</kbd> or arrows</dt><dd>Move between repos</dd></div>
+      <div><dt><kbd>Enter</kbd></dt><dd>Open or close the selected repo</dd></div>
+      <div><dt><kbd>F</kbd></dt><dd>Focus it (pin to the top)</dd></div>
+      <div><dt><kbd>P</kbd></dt><dd>Park it until something changes</dd></div>
+      <div><dt><kbd>C</kbd></dt><dd>Copy a handoff for a coding agent</dd></div>
+      <div><dt><kbd>O</kbd></dt><dd>Open its folder</dd></div>
+      <div><dt><kbd>/</kbd></dt><dd>Find a repo</dd></div>
+      <div><dt><kbd>R</kbd></dt><dd>Check every repo again</dd></div>
+      <div><dt><kbd>Esc</kbd></dt><dd>Close, or clear the search</dd></div>
+    </dl>
+    <form method="dialog"><button class="btn" type="submit">Close</button></form>
+  </dialog>
+
+  <dialog id="receipts" class="keys receipts">
+    <h2>History</h2>
+    <p class="receipts-why">Everything changed through Finish Line, from this page or from the command line. It never changes a repository's files or commits.</p>
+    <ol id="receipt-list"></ol>
+    <form method="dialog"><button class="btn" type="submit">Close</button></form>
+  </dialog>
+
+  <script type="module" src="/ui/app.js"></script>
+</body>
+</html>
