@@ -4,10 +4,10 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { mkdirSync, existsSync } from 'node:fs';
-import { scanAll } from '../src/scan.mjs';
+import { scanAll, scanOne } from '../src/scan.mjs';
 import { makeGit } from '../src/git.mjs';
 import { stageLines } from '../src/brief.mjs';
-import { git, tempDir, makeRepo, commit, testConfig, listing, cleanup } from './helpers.mjs';
+import { git, tempDir, makeRepo, commit, write, testConfig, listing, cleanup } from './helpers.mjs';
 
 after(cleanup);
 
@@ -29,6 +29,7 @@ test('a repo-configured merge program is never run, and cannot fake "already acr
   git(repo, 'push', '-q', 'origin', 'main');
   git(repo, 'checkout', '-q', '-b', 'wip');
   commit(repo, 'work.txt', 'unique work on the branch\n');
+  git(repo, 'push', '-q', '-u', 'origin', 'wip');
   git(repo, 'checkout', '-q', 'main');
   commit(repo, 'work.txt', 'different work on main\n');
   git(repo, 'push', '-q', 'origin', 'main');
@@ -40,7 +41,7 @@ test('a repo-configured merge program is never run, and cannot fake "already acr
   const r = (await scanOnly(root))('driver');
   const wip = r.branches.find(b => b.name === 'wip');
   assert.notEqual(wip.landed, true, 'work that conflicts with main is not "already across"');
-  assert.equal(r.summary.stage, 'local');
+  assert.equal(r.summary.stage, 'pushed');
   assert.equal(r.summary.landed, 0);
   assert.equal(r.landedCheckSkipped, true);
   assert.equal(existsSync(marker), false, 'the configured program was not started');
@@ -143,4 +144,31 @@ test('a question git fails to answer never reads as "done"', async () => {
     assert.match(stageLines(r)[0].text, /^Not fully checked\./);
     assert.equal(scan.repos.find(x => x.id === 'area/fine').summary.stage, 'done', 'other repos are unaffected');
   }
+});
+
+test('an unreadable linked checkout prevents a clean repo from appearing finished', async () => {
+  const { root, dir } = area();
+  const repo = makeRepo(dir, 'partial', { remote: true });
+  const linked = join(root, 'trees', 'side').replaceAll('\\', '/');
+  git(repo, 'worktree', 'add', '-q', '-b', 'side', linked);
+  const cfg = testConfig(root);
+  const real = makeGit();
+  const gitWithFailedStatus = (cwd, args, options) => {
+    if (cwd === linked && args[0] === 'status') {
+      return Promise.resolve({ ok: false, code: 128, stderr: 'fatal: simulated status failure' });
+    }
+    return real(cwd, args, options);
+  };
+  const options = { git: gitWithFailedStatus };
+
+  const scan = await scanAll(cfg, options);
+  const partial = scan.repos.find(r => r.id === 'area/partial');
+  assert.equal(partial.summary.stage, 'unreadable');
+  assert.equal(partial.summary.unreadable, 1);
+  assert.match(stageLines(partial)[0].text, /trees\/side.*simulated status failure/);
+
+  write(repo, 'README.md', 'known local edits\n');
+  const dirty = await scanOne(cfg, 'area/partial', options);
+  assert.equal(dirty.summary.stage, 'unsaved');
+  assert.deepEqual(stageLines(dirty).map(line => line.stage), ['unreadable', 'unsaved']);
 });

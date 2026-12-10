@@ -13,9 +13,15 @@ import { tempDir, makeRepo, write, testConfig, cleanup } from './helpers.mjs';
 
 const CLI = fileURLToPath(new URL('../finishline.mjs', import.meta.url));
 let root, cfg, app, base, configPath;
+// The synchronous CLI assertions pause this server's event loop between requests.
 const call = (path, { method = 'GET', body, headers = {}, token = app.token } = {}) => fetch(base + path, {
   method,
-  headers: { ...(token ? { 'x-finishline-token': token } : {}), ...(body ? { 'content-type': 'application/json' } : {}), ...headers },
+  headers: {
+    connection: 'close',
+    ...(token ? { 'x-finishline-token': token } : {}),
+    ...(body ? { 'content-type': 'application/json' } : {}),
+    ...headers,
+  },
   body: body ? JSON.stringify(body) : undefined,
 });
 const cli = (...args) => execFileSync(process.execPath, [CLI, ...args], {
@@ -91,6 +97,9 @@ test('a change made in the browser is what the command line sees, and the revers
   assert.equal(fromCli.triage.triage, 'parked');
   assert.equal(fromCli.triage.parked, true, 'parked in the exact state the scan saw');
   assert.equal(fromCli.triage.parkedFingerprint, fromCli.repo.fingerprint, 'the fingerprint came from the scan, not the caller');
+  assert.doesNotMatch(cli('brief'), /area\/beta/);
+  assert.match(cli('brief', '--all'), /area\/beta/);
+  assert.ok(JSON.parse(cli('brief', '--all', '--json')).repos.some(repo => repo.id === 'area/beta'));
 
   assert.match(cli('note', 'alpha', 'ship on friday', '--label', 'planning-agent'), /Note saved on area\/alpha/);
   const view = await (await call('/api/view')).json();

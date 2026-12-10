@@ -1,10 +1,11 @@
 // Finish Line page. Draws what the local server reports and sends the owner's few commands back.
-import { agentPrompt, headlineParts, describeReceipt, age, plural } from '/shared/brief.mjs';
+import { agentPrompt, headlineParts, stageLines, describeReceipt, age, plural } from '/shared/brief.mjs';
 
 const $ = id => document.getElementById(id);
 const token = document.querySelector('meta[name="fl-token"]').content;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const num = n => Number(n).toLocaleString('en-US');
+const icon = name => `<svg class="i" aria-hidden="true"><use href="#i-${name}"/></svg>`;
 
 const PREFS_KEY = 'finishline.prefs';
 const prefs = (() => { try { return JSON.parse(localStorage.getItem(PREFS_KEY)) || {}; } catch { return {}; } })();
@@ -54,12 +55,28 @@ function setOffline(offline) {
   if (state.offline === offline) return;
   state.offline = offline;
   const banner = $('banner');
-  banner.hidden = !offline;
+  // With nothing on screen yet, the page itself says Finish Line is not running.
+  banner.hidden = !offline || !state.view;
   if (offline) {
-    banner.innerHTML = `<strong>Finish Line has stopped.</strong> What you see below is the last check. Start it again by double-clicking
-      <code>Finish Line.cmd</code> or running <code>node finishline.mjs</code>, then <button class="btn btn-small" data-act="retry">Try again</button>`;
+    banner.innerHTML = `<p class="banner-text"><strong>Finish Line has stopped.</strong> This is the last check it made. Double-click
+      <code>Finish Line.cmd</code> or run <code>node finishline.mjs</code> to start it again.</p><button class="btn" data-act="retry">Try again</button>`;
   }
 }
+
+function showDown() {
+  document.body.dataset.mode = 'down';
+  $('headline').textContent = 'Finish Line is not running.';
+  $('breakdown').textContent = '';
+  $('nextup').hidden = true;
+  $('checked').textContent = 'Not running';
+  $('refresh').disabled = true;
+  $('subline').innerHTML = 'Start it by double-clicking <code>Finish Line.cmd</code>, then try again.<br><button class="btn btn-primary" data-act="retry">Try again</button>';
+}
+
+const retry = () => load().catch(() => {
+  if (!state.view) showDown();
+  toast('Finish Line is still not running.', { error: true });
+});
 
 async function load() {
   const view = await api('/api/view');
@@ -76,7 +93,10 @@ async function refresh() {
   state.scanning = true;
   state.progress = { done: 0, total: 0 };
   renderTop();
+  renderLead(); // the first-run headline depends on whether a check is running
   renderEmpty();
+  let failed = false;
+  state.scanDone = false; // set when the server reports the check finished, so a later page-data failure is not read as a failed check
   try {
     const res = await fetch('/api/scan', { method: 'POST', headers: { 'x-finishline-token': token, 'content-type': 'application/json' }, body: '{}' });
     if (!res.ok || !res.body) throw new Error('The check could not start.');
@@ -95,17 +115,21 @@ async function refresh() {
         const ev = JSON.parse(line);
         if (ev.type === 'progress') { state.progress = ev; renderTop(); renderEmpty(); }
         if (ev.type === 'error') failure = ev.message;
+        if (ev.type === 'done') state.scanDone = true;
       }
     }
     if (failure) throw new Error(failure);
     setOffline(false);
   } catch (err) {
+    failed = true;
     if (err instanceof TypeError) setOffline(true);
     else toast(`The check failed: ${err.message}`, { error: true });
   } finally {
     state.scanning = false;
     state.progress = null;
   }
+  // Show a failed first check at once rather than after the view request below answers.
+  if (failed) { renderTop(); renderLead(); renderEmpty(); }
   try { state.view = await api('/api/view'); } catch { /* offline banner already says so */ }
   render();
 }
@@ -127,13 +151,17 @@ function stageRank(r) {
   return STAGE_ORDER[s.stage] + (s.stage === 'local' && s.local.kind === 'no-remote' ? 0.5 : 0);
 }
 
-function visibleRepos() {
+function matchingRepos({ anyStage = false } = {}) {
   if (!state.view) return [];
   const q = state.q.trim().toLowerCase();
   let rows = state.view.repos.filter(r => tabOf(r) === state.tab);
   if (state.domain !== 'all') rows = rows.filter(r => r.domain === state.domain);
-  if (state.stage) rows = rows.filter(r => hasStage(r, state.stage));
+  if (state.stage && !anyStage) rows = rows.filter(r => hasStage(r, state.stage));
   if (q) rows = rows.filter(r => `${r.id} ${r.remotes.map(x => x.label).join(' ')} ${triageOf(r.id).note}`.toLowerCase().includes(q));
+  return rows;
+}
+
+function sortRepos(rows) {
   const focus = r => (triageOf(r.id).triage === 'focus' ? 0 : 1);
   const act = r => r.summary.activityAt || 0;
   const by = {
@@ -145,10 +173,14 @@ function visibleRepos() {
   return rows.sort((a, b) => focus(a) - focus(b) || by(a, b) || a.id.localeCompare(b.id));
 }
 
+const visibleRepos = () => sortRepos(matchingRepos());
+
 // ---------- drawing ----------
 
 function render() {
   if (!state.view) return;
+  // "none" hides the board, so only use it when there is nothing on the board to show, orphan warnings included.
+  document.body.dataset.mode = !state.view.scannedAt ? 'first' : state.view.repos.length === 0 && !(state.view.orphans || []).length ? 'none' : 'ready';
   renderTop();
   renderLead();
   renderControls();
@@ -163,17 +195,21 @@ function renderTop() {
   const checked = $('checked');
   const button = $('refresh');
   const bar = $('progress');
+  document.body.classList.toggle('is-scanning', !!state.scanning);
   if (state.scanning) {
     const p = state.progress;
-    checked.textContent = p?.total ? `Checking ${p.done} of ${p.total} repos…` : 'Finding repos…';
+    // The first check shows its progress in the page itself.
+    checked.textContent = !v.scannedAt ? '' : p?.total ? `Checking ${p.done} of ${p.total} repos…` : 'Finding repos…';
     checked.classList.remove('stale');
     button.disabled = true;
+    $('refresh-label').textContent = 'Checking…';
     bar.hidden = false;
     $('progress-bar').style.width = p?.total ? `${Math.round((p.done / p.total) * 100)}%` : '4%';
   } else {
-    checked.textContent = v.scannedAt ? `Checked ${age(v.scannedAt)}` : 'Not checked yet';
+    checked.textContent = v.scannedAt ? `Checked ${age(v.scannedAt)}${isStale() ? ', out of date' : ''}` : 'Not checked yet';
     checked.classList.toggle('stale', isStale());
     button.disabled = false;
+    $('refresh-label').textContent = 'Check again';
     bar.hidden = true;
   }
 }
@@ -182,40 +218,68 @@ function renderLead() {
   const v = state.view;
   const t = v.totals;
   const head = $('headline');
+  const breakdown = $('breakdown');
+  const next = $('nextup');
   const sub = $('subline');
+  breakdown.textContent = '';
+  next.hidden = true;
+  if (!v.scannedAt && !state.scanning && state.scanDone) {
+    head.textContent = 'The check finished, but its results did not load.';
+    sub.textContent = 'Reload the page to see them.';
+    return;
+  }
+  if (!v.scannedAt && !state.scanning) {
+    head.textContent = 'The first check did not finish.';
+    sub.textContent = 'No results were saved. Run the check again to see where your work stands.';
+    return;
+  }
   if (!v.scannedAt) {
     head.textContent = 'Reading your repositories for the first time.';
     sub.textContent = 'This can take up to a minute. After that the page opens instantly and re-checks in the background.';
     return;
   }
-  const parts = headlineParts(t);
   if (t.repos === 0) {
     head.textContent = 'No git repositories were found here.';
     sub.innerHTML = `Finish Line looked under <code>${esc(v.root)}</code>. Change <code>root</code> in <code>finishline.config.json</code> if that is the wrong folder.`;
     return;
   }
-  if (parts.length === 0) {
-    head.innerHTML = t.unreadable
-      ? `<b class="n-unsaved">${t.unreadable}</b> ${t.unreadable === 1 ? 'repo' : 'repos'} could not be read. Everything else is across the line.`
-      : 'Everything is saved, pushed and merged.';
+  const parts = headlineParts(t);
+  const unfinished = t.unsaved + t.local + t.noRemote + t.pushed + t.unreadable;
+  if (unfinished === 0) {
+    head.textContent = 'Everything is saved, pushed and merged.';
+  } else if (parts.length === 0) {
+    head.textContent = `${plural(t.unreadable, 'repo')} could not be read.`;
+    breakdown.textContent = 'Everything else is across the line.';
   } else {
-    const text = parts.map(p => `<b class="n-${p.stage}">${num(p.count)}</b> ${esc(p.text)}`);
+    head.textContent = `${plural(unfinished, 'repo')} ${unfinished === 1 ? 'is' : 'are'} not finished.`;
+    const text = parts.map(p => `<b class="num s-${p.stage}">${num(p.count)}</b> ${esc(p.text)}`);
+    if (t.unreadable) text.push(`<b class="num s-unsaved">${num(t.unreadable)}</b> could not be read`);
     const last = text.pop();
-    head.innerHTML = (text.length ? `${text.join(', ')} and ${last}` : last) + '.';
+    breakdown.innerHTML = (text.length ? `${text.join(', ')} and ${last}` : last) + '.';
   }
-  const bits = [`${plural(t.repos, 'repo')} and ${plural(t.checkouts, 'checkout')} under ${esc(v.root)}`];
-  if (t.done) bits.push(`<b class="n-done">${num(t.done)}</b> across the line`);
-  if (t.parked) bits.push(`${num(t.parked)} parked`);
-  let text = bits.join(' · ') + '.';
+
+  const top = sortRepos(v.repos.filter(r => tabOf(r) === 'open'))[0];
+  if (top) {
+    const why = stageLines(top)[0]?.text;
+    next.innerHTML = `<p class="nextup-text"><span class="nextup-label">Top of your list</span><span class="nextup-name">${breakable(top.name)}</span>${why ? ` <span class="nextup-why">${esc(why)}.</span>` : ''}</p>
+      <button class="btn btn-primary" data-act="jump" data-id="${esc(top.id)}">Open<span class="visually-hidden"> ${esc(top.name)}</span></button>`;
+    next.hidden = false;
+  }
+
+  const across = t.done ? `${num(t.done)} ${t.done === 1 ? 'is' : 'are'} across the line` : '';
+  const parked = t.parked ? `${num(t.parked)} ${t.parked === 1 ? 'is' : 'are'} parked` : '';
+  let text = `${plural(t.repos, 'repo')} and ${plural(t.checkouts, 'checkout')} under ${esc(v.root)}.`;
+  if (across || parked) text += ` ${[across, parked].filter(Boolean).join(' and ')}.`;
   if (t.oldestUnsaved && Date.now() - t.oldestUnsaved.at > 3 * 86400000) {
-    text += ` The unsaved work left longest is in <a href="#" data-act="jump" data-id="${esc(t.oldestUnsaved.id)}">${esc(t.oldestUnsaved.name)}</a>, last touched ${age(t.oldestUnsaved.at)}.`;
+    text += ` The unsaved work left longest is in <a href="#" data-act="jump" data-id="${esc(t.oldestUnsaved.id)}">${breakable(t.oldestUnsaved.name)}</a>, last touched ${age(t.oldestUnsaved.at)}.`;
   }
-  if (v.configError) text += ` <strong>${esc(v.configError)}</strong>`;
+  if (v.configError) text += `<span class="config-error">${icon('triangle-alert')}<span>${esc(v.configError)}</span></span>`;
   sub.innerHTML = text;
 }
 
 function renderControls() {
   const v = state.view;
+  const was = document.activeElement?.dataset || {};
   const counts = { open: 0, done: 0, parked: 0, copies: 0 };
   for (const r of v.repos) counts[tabOf(r)]++;
   const tabs = [['open', 'Unfinished'], ['done', 'Across the line'], ['parked', 'Parked'], ['copies', 'Evidence copies']];
@@ -230,9 +294,15 @@ function renderControls() {
     .map(([d, n]) => `<option value="${esc(d)}"${state.domain === d ? ' selected' : ''}>${esc(d)} (${n})</option>`).join('');
   $('sort').value = state.sort;
 
+  // Each column heading says how many repos clicking it will show.
+  const pool = matchingRepos({ anyStage: true });
   const stageBtn = (key, label) =>
-    `<button class="stage-filter s-${key}" data-act="stage" data-stage="${key}" aria-pressed="${state.stage === key}" title="Show only repos with work here">${label}</button>`;
+    `<button class="stage-filter s-${key}" data-act="stage" data-stage="${key}" aria-pressed="${state.stage === key}" title="Show only repos with work here">${label}<span class="count">${pool.filter(r => hasStage(r, key)).length}</span></button>`;
   $('track-head').innerHTML = `<span class="h-name">Repo</span>${stageBtn('unsaved', 'Not saved')}${stageBtn('local', 'Not pushed')}${stageBtn('pushed', 'Not merged')}<span class="finish" title="The finish line: merged into the default branch"></span><span class="h-after">Last touched</span>`;
+
+  // Redrawing replaces these buttons, so keyboard focus has to be put back.
+  if (was.act === 'tab') document.querySelector(`[data-act="tab"][data-tab="${was.tab}"]`)?.focus({ preventScroll: true });
+  if (was.act === 'stage') document.querySelector(`[data-act="stage"][data-stage="${was.stage}"]`)?.focus({ preventScroll: true });
 }
 
 function kindLabel(r) {
@@ -248,6 +318,10 @@ function kindLabel(r) {
 // Long folder names break after a separator instead of in the middle of a word.
 const breakable = text => esc(text).replace(/([_/.-])/g, '$1<wbr>');
 
+function blockUnread(s) {
+  const label = s.incomplete ? 'not fully checked' : 'couldn’t read';
+  return `<span class="block"><span class="pill outline">${label}</span></span>`;
+}
 function blockUnsaved(s) {
   if (!s.unsaved) return '';
   const places = s.unsaved.checkouts > 1 ? ` in ${s.unsaved.checkouts} places` : '';
@@ -275,36 +349,35 @@ function rowHtml(r) {
   const open = state.openId === r.id;
   const flags = [];
   if (t.changedSinceParked) flags.push('<span class="flag">changed since you parked it</span>');
-  if (s.behind) flags.push(`<span class="flag-amber">${num(s.behind.by)} behind ${esc(s.behind.of)}</span>`);
-  if (s.incomplete) flags.push('<span class="flag">not fully checked</span>');
-  if (s.unreadable && s.stage !== 'unreadable') flags.push(`<span class="flag-amber">${plural(s.unreadable, 'checkout')} unreadable</span>`);
+  if (s.behind) flags.push(`<span class="flag-warn">${num(s.behind.by)} behind ${esc(s.behind.of)}</span>`);
+  if (s.incomplete && s.stage !== 'unreadable') flags.push('<span class="flag">not fully checked</span>');
+  if (s.unreadable && s.stage !== 'unreadable') flags.push(`<span class="flag-warn">${plural(s.unreadable, 'checkout')} unreadable</span>`);
   if (s.unsaved?.conflicts) flags.push(`<span class="flag">${plural(s.unsaved.conflicts, 'conflict')}</span>`);
   if (s.unsaved?.operations?.length) flags.push(`<span class="flag">${esc(s.unsaved.operations[0])} in progress</span>`);
   const meta = [esc(r.domain), esc(kindLabel(r))];
   if (r.checkouts.length > 1) meta.push(`${r.checkouts.length} checkouts`);
   const done = s.stage === 'done';
+  const unread = s.stage === 'unreadable';
   const lane = done ? ' done-line' : '';
-  const after = s.stage === 'unreadable'
-    ? `<span class="unread">couldn’t read</span>`
-    : `${done ? '<span class="done-dot" aria-hidden="true"></span>' : ''}<span>${s.activityAt ? age(s.activityAt) : 'no commits'}</span>`;
+  const when = s.activityAt ? age(s.activityAt) : unread ? 'not known' : 'no commits';
   const cls = ['row', open && 'is-open', state.selId === r.id && 'is-selected', t.triage === 'focus' && 'is-focus'].filter(Boolean).join(' ');
   return `<li class="${cls}" data-id="${esc(r.id)}">
     <div class="row-line">
-      <button class="star" data-act="focus" data-id="${esc(r.id)}" aria-pressed="${t.triage === 'focus'}" title="${t.triage === 'focus' ? 'Stop focusing' : 'Focus: keep at the top'}"><span aria-hidden="true">${t.triage === 'focus' ? '★' : '☆'}</span><span class="visually-hidden">Focus ${esc(r.name)}</span></button>
+      <button class="star" data-act="focus" data-id="${esc(r.id)}" aria-pressed="${t.triage === 'focus'}" title="${t.triage === 'focus' ? 'Stop focusing' : 'Focus: keep at the top'}">${icon('star')}<span class="visually-hidden">Focus ${esc(r.name)}</span></button>
       <button class="row-open" data-act="open" data-id="${esc(r.id)}" aria-expanded="${open}">
-        <span class="cell c-name"><span class="name">${breakable(r.name)}</span><span class="meta"><span>${meta.join(' · ')}</span>${flags.join('')}${t.note ? `<span class="note">“${esc(t.note)}”</span>` : ''}</span></span>
-        <span class="cell c-stage s-unsaved${lane}">${blockUnsaved(s)}</span>
+        <span class="cell c-name"><span class="name">${breakable(r.name)}</span><span class="meta">${meta.map(m => `<span>${m}</span>`).join('')}${flags.join('')}${t.note ? `<span class="note">“${esc(t.note)}”</span>` : ''}</span></span>
+        <span class="cell c-stage s-unsaved${lane}${unread ? ' c-wide' : ''}">${unread ? blockUnread(s) : blockUnsaved(s)}</span>
         <span class="cell c-stage s-local${lane}">${blockLocal(s)}</span>
         <span class="cell c-stage s-pushed${lane}">${blockPushed(s)}</span>
         <span class="cell c-finish"></span>
-        <span class="cell c-after">${after}</span>
+        <span class="cell c-after"><span class="after-text">${done ? icon('check') : ''}${when}</span><svg class="i caret" aria-hidden="true"><use href="#i-chevron-down"/></svg></span>
       </button>
     </div>
     ${open ? detailHtml(r) : ''}
   </li>`;
 }
 
-const copyBtn = (text, label = 'Copy') => `<button class="btn btn-small" data-act="copy" data-text="${esc(text)}">${label}</button>`;
+const copyBtn = (text, label = 'Copy') => `<button class="btn btn-small" data-act="copy" data-text="${esc(text)}">${icon('copy')}${label}</button>`;
 const cmdHtml = text => `<div class="cmd"><code>${esc(text)}</code>${copyBtn(text)}</div>`;
 
 function limited(key, items, limit, render, noun) {
@@ -328,20 +401,21 @@ function checkoutHtml(r, c) {
   const key = `files:${r.id}:${idx}`;
   const all = state.more.has(key);
   const files = all ? c.files : c.files.slice(0, 6);
-  const marks = { modified: 'M', staged: 'S', untracked: '+', conflict: '!' };
+  const words = { modified: 'edited', staged: 'staged', untracked: 'new', conflict: 'conflict' };
   const hidden = c.changed - files.length;
+  const where = c.branch || (c.detached ? 'a detached commit' : 'no branch');
   return `<div class="item">
-    <div class="item-title"><span class="mono">${esc(c.main ? '(main folder)' : c.rel)}</span></div>
-    <div class="item-sub">on ${esc(c.branch || (c.detached ? 'a detached commit' : 'no branch'))} · ${parts.join(', ')} · last touched ${age(c.newestChangeAt)}</div>
-    <ul class="files">${files.map(f => `<li data-k="${marks[f.kind] || '?'}">${esc(f.path)}</li>`).join('')}
+    <div class="item-title"><span class="mono">${esc(c.main ? 'Main folder' : c.rel)}</span></div>
+    <div class="item-sub">On ${esc(where)}. ${parts.join(', ')}. Last touched ${age(c.newestChangeAt)}.</div>
+    <ul class="files">${files.map(f => `<li><span class="k k-${esc(f.kind)}">${words[f.kind] || 'changed'}</span><span>${esc(f.path)}</span></li>`).join('')}
       ${hidden > 0 ? `<li class="more">${c.files.length > files.length ? `<button class="btn btn-small btn-quiet" data-act="more" data-key="${esc(key)}">Show ${c.files.length - files.length} more</button>` : `and ${num(hidden)} more`}</li>` : ''}
-      ${all && c.files.length > 6 ? `<li class="more">${c.changed > c.files.length ? `and ${num(c.changed - c.files.length)} more not listed · ` : ''}<button class="btn btn-small btn-quiet" data-act="more" data-key="${esc(key)}">Show fewer</button></li>` : ''}
+      ${all && c.files.length > 6 ? `<li class="more">${c.changed > c.files.length ? `and ${num(c.changed - c.files.length)} more not listed. ` : ''}<button class="btn btn-small btn-quiet" data-act="more" data-key="${esc(key)}">Show fewer</button></li>` : ''}
     </ul>
-    <div class="item-actions">
-      <button class="btn btn-small" data-act="launch" data-target="folder" data-id="${esc(r.id)}" data-idx="${idx}">Open folder</button>
-      <button class="btn btn-small" data-act="launch" data-target="editor" data-id="${esc(r.id)}" data-idx="${idx}">Open in editor</button>
-      <button class="btn btn-small" data-act="launch" data-target="terminal" data-id="${esc(r.id)}" data-idx="${idx}">Open terminal</button>
-    </div>
+    ${idx === 0 ? '' : `<div class="item-actions">
+      <button class="btn btn-small" data-act="launch" data-target="folder" data-id="${esc(r.id)}" data-idx="${idx}">${icon('folder-open')}Open folder</button>
+      <button class="btn btn-small" data-act="launch" data-target="editor" data-id="${esc(r.id)}" data-idx="${idx}">${icon('code-xml')}Open in editor</button>
+      <button class="btn btn-small" data-act="launch" data-target="terminal" data-id="${esc(r.id)}" data-idx="${idx}">${icon('terminal')}Open terminal</button>
+    </div>`}
   </div>`;
 }
 
@@ -365,9 +439,9 @@ function branchHtml(r, b, mode) {
   const push = mode === 'local' && r.hasRemote && !b.detached ? `git push -u origin ${b.name}` : null;
   return `<div class="item">
     <div class="item-title"><span class="mono">${esc(b.name)}</span></div>
-    <div class="item-sub">${bits.join(' · ')}</div>
+    <div class="item-sub">${bits.join(', ')}.</div>
     <div class="item-sub">“${esc(b.subject)}”</div>
-    ${web || push ? `<div class="item-actions">${web ? `<a class="btn btn-small" href="${esc(web)}" target="_blank" rel="noreferrer noopener">Open or view its pull request</a>` : ''}${push ? copyBtn(push, 'Copy push command') : ''}</div>` : ''}
+    ${web || push ? `<div class="item-actions">${web ? `<a class="btn btn-small" href="${esc(web)}" target="_blank" rel="noreferrer noopener">Open its pull request page</a>` : ''}${push ? copyBtn(push, 'Copy push command') : ''}</div>` : ''}
   </div>`;
 }
 
@@ -408,7 +482,7 @@ function detailHtml(r) {
     // "Merged" is judged against what the last fetch brought down, so say how old that is.
     const fetchedLongAgo = !r.lastFetchAt || Date.now() - r.lastFetchAt > 86400000;
     sections.push(`<div class="sec s-pushed"><h3>Not merged</h3>
-      <p class="why">On a remote, but not part of ${esc(r.base)}. Usually a pull request that is open, or one nobody opened.${fetchedLongAgo ? ` <strong>Last fetched ${r.lastFetchAt ? age(r.lastFetchAt) : 'never'}</strong>, so a merge since then would not show yet. <button class="btn btn-small" data-act="fetch" data-id="${id}">Fetch from remote</button>` : ''}</p>
+      <p class="why">On a remote, but not part of ${esc(r.base)}. Usually a pull request that is open, or one nobody opened.</p>${fetchedLongAgo ? `<div class="why-action"><p class="why"><strong>Last fetched ${r.lastFetchAt ? age(r.lastFetchAt) : 'never'}</strong>, so a merge since then would not show yet.</p><button class="btn btn-small" data-act="fetch" data-id="${id}">${icon('cloud-download')}Fetch from remote</button></div>` : ''}
       <div class="items">${limited(`pb:${r.id}`, waiting, 5, b => branchHtml(r, b, 'pushed'), 'branches')}</div></div>`);
   }
   if (s.pushed?.unknown) {
@@ -440,30 +514,36 @@ function detailHtml(r) {
 
   const remotes = r.remotes.map(x => x.web ? `<a href="${esc(x.web)}" target="_blank" rel="noreferrer noopener">${esc(x.name)}: ${esc(x.label)}</a>` : `<span>${esc(x.name)}: ${esc(x.label)}</span>`);
   const parked = t.triage === 'parked';
+  const parkLabel = parked && !t.changedSinceParked ? 'Unpark' : t.changedSinceParked ? 'Park again' : 'Park until it changes';
   return `<div class="detail">
-    <div class="facts">
-      <span class="path">${esc(r.path)}</span>
-      ${remotes.join('')}
-      ${r.base ? `<span>done means merged into ${esc(r.base)}${s.baseUncertain ? ' (a guess: the remote’s default branch is not recorded here)' : ''}</span>` : ''}
-      ${r.landedCheckSkipped ? '<span>squash-merge check skipped: this repo configures its own merge program</span>' : ''}
-      ${r.hasRemote ? `<span>last fetched ${r.lastFetchAt ? age(r.lastFetchAt) : 'never'}</span>` : ''}
-    </div>
-    <div class="actions">
-      <button class="btn btn-primary" data-act="prompt" data-id="${id}">Copy a handoff for an agent</button>
-      <button class="btn" data-act="launch" data-target="folder" data-id="${id}" data-idx="0">Open folder</button>
-      <button class="btn" data-act="launch" data-target="editor" data-id="${id}" data-idx="0">Open in editor</button>
-      <button class="btn" data-act="launch" data-target="terminal" data-id="${id}" data-idx="0">Open terminal</button>
-      <button class="btn" data-act="rescan" data-id="${id}">Check this repo again</button>
-      ${r.hasRemote ? `<button class="btn" data-act="fetch" data-id="${id}" title="Runs git fetch, the one action here that contacts the remote">Fetch from remote</button>` : ''}
-      <span class="spacer"></span>
-      <button class="btn" data-act="park" data-id="${id}">${parked && !t.changedSinceParked ? 'Unpark' : t.changedSinceParked ? 'Park again' : 'Park until it changes'}</button>
-      ${t.changedSinceParked ? `<button class="btn" data-act="unpark" data-id="${id}">Unpark</button>` : ''}
-    </div>
-    <div class="note-row">
-      <label for="note-${id}">Note to self</label>
-      <input id="note-${id}" data-note="${id}" type="text" maxlength="500" value="${esc(t.note)}" placeholder="One line, for the next time you open this">
+    <div class="detail-do">
+      <div>
+        <button class="btn btn-primary btn-block" data-act="prompt" data-id="${id}">${icon('copy')}Copy a handoff for an agent</button>
+        <p class="do-hint">A brief of this repo’s unfinished work, ready to paste.</p>
+      </div>
+      <div class="do-list">
+        <button class="btn btn-quiet" data-act="launch" data-target="folder" data-id="${id}" data-idx="0">${icon('folder-open')}Open folder</button>
+        <button class="btn btn-quiet" data-act="launch" data-target="editor" data-id="${id}" data-idx="0">${icon('code-xml')}Open in editor</button>
+        <button class="btn btn-quiet" data-act="launch" data-target="terminal" data-id="${id}" data-idx="0">${icon('terminal')}Open terminal</button>
+        <button class="btn btn-quiet" data-act="rescan" data-id="${id}">${icon('refresh-cw')}Check this repo again</button>
+        ${r.hasRemote ? `<button class="btn btn-quiet" data-act="fetch" data-id="${id}" title="Runs git fetch, the one action here that contacts the remote">${icon('cloud-download')}Fetch from remote</button>` : ''}
+        <button class="btn btn-quiet" data-act="park" data-id="${id}">${icon('circle-parking')}${parkLabel}</button>
+        ${t.changedSinceParked ? `<button class="btn btn-quiet" data-act="unpark" data-id="${id}">${icon('x')}Unpark</button>` : ''}
+      </div>
+      <div class="do-note">
+        <label for="note-${id}">Note to self</label>
+        <input id="note-${id}" data-note="${id}" type="text" maxlength="500" value="${esc(t.note)}" placeholder="One line for next time">
+        <p>Saved when you leave this box.</p>
+      </div>
     </div>
     <div class="sections">${sections.join('')}</div>
+    <div class="detail-facts">
+      <span class="path">${esc(r.path)}</span>
+      ${remotes.join('')}
+      ${r.base ? `<span>Done means merged into ${esc(r.base)}${s.baseUncertain ? ' (a guess: the remote’s default branch is not recorded here)' : ''}.</span>` : ''}
+      ${r.landedCheckSkipped ? '<span>Squash-merge check skipped: this repo configures its own merge program.</span>' : ''}
+      ${r.hasRemote ? `<span>Last fetched ${r.lastFetchAt ? age(r.lastFetchAt) : 'never'}.</span>` : ''}
+    </div>
   </div>`;
 }
 
@@ -503,13 +583,23 @@ function renderEmpty(rows = visibleRepos()) {
   if (!v || rows.length > 0) { empty.hidden = true; return; }
   empty.hidden = false;
   const filtered = state.domain !== 'all' || state.stage || state.q.trim();
-  if (!v.scannedAt) {
+  const q = state.q.trim();
+  if (!v.scannedAt && !state.scanning && state.scanDone) {
+    empty.innerHTML = `<h3>The results did not load</h3><p>The check finished, but this page could not read its results. Reload the page to see them.</p>`;
+  } else if (!v.scannedAt && !state.scanning) {
+    empty.innerHTML = `<h3>The first check did not finish</h3><p>Nothing has been read yet. Run the check again to see where your work stands.</p><button class="btn btn-primary" data-act="refresh">Check again</button>`;
+  } else if (!v.scannedAt) {
     const p = state.progress;
-    empty.innerHTML = `<h3>${p?.total ? `Checked ${p.done} of ${p.total} repos` : 'Finding your repositories'}</h3><p>${p?.last ? esc(p.last) : p?.total ? 'Asking git about each one' : 'Looking for folders that contain a .git'}</p>`;
+    const pct = p?.total ? Math.max(2, Math.round((p.done / p.total) * 100)) : 2;
+    empty.innerHTML = `<div class="run"><h3>${p?.total ? `Checked ${p.done} of ${p.total} repos` : 'Finding your repositories'}</h3>
+      <div class="run-lane" role="progressbar" aria-label="Repos checked" aria-valuemin="0" aria-valuemax="${p?.total || 100}" aria-valuenow="${p?.done || 0}"><span class="run-track"><span class="run-fill" id="run-fill"></span></span></div>
+      <p>${p?.last ? esc(p.last) : p?.total ? 'Asking git about each one' : 'Looking for folders that contain a .git'}</p></div>`;
+    $('run-fill').style.width = `${pct}%`;
   } else if (filtered) {
-    empty.innerHTML = `<h3>No repo matches</h3><p>Nothing here fits the search and filters you set.</p><button class="btn" data-act="clear">Clear filters</button>`;
+    empty.innerHTML = `<h3>No repo matches</h3><p>Nothing here fits ${q ? `“${esc(q)}”` : 'the filters you set'}.</p><button class="btn" data-act="clear">Clear filters</button>`;
   } else if (state.tab === 'open') {
-    empty.innerHTML = `<h3>Nothing is waiting</h3><p>Every repo is saved, pushed and merged, or parked.</p>`;
+    const anyDone = v.repos.some(r => tabOf(r) === 'done');
+    empty.innerHTML = `<div class="empty-flag" aria-hidden="true"></div><h3>Nothing is waiting</h3><p>Every repo is across the line or parked.</p>${anyDone ? '<button class="btn" data-act="tab" data-tab="done">See what crossed the line</button>' : ''}`;
   } else if (state.tab === 'parked') {
     empty.innerHTML = `<h3>Nothing is parked</h3><p>Park a repo to hide it until something in it changes.</p>`;
   } else {
@@ -529,7 +619,7 @@ function inlineMd(line) {
 function renderNotes() {
   const notes = state.view.notes || [];
   if (notes.length === 0) { $('notes').innerHTML = ''; return; }
-  $('notes').innerHTML = `<div><p class="notes-head">What your notes say</p>
+  $('notes').innerHTML = `<div><h2 class="notes-head">What your notes say</h2>
     <p class="notes-why">Written by you or an agent, so only as current as their date. The list beside this is read from git each time.</p></div>` +
     notes.map(n => {
       const old = n.updatedAt && Date.now() - n.updatedAt > 3 * 86400000;
@@ -547,7 +637,7 @@ let toastTimer = null;
 function toast(message, { undo = null, error = false } = {}) {
   const el = $('toast');
   el.className = `toast${error ? ' is-error' : ''}`;
-  el.innerHTML = `<span>${esc(message)}</span>${undo ? '<button type="button" data-act="undo">Undo</button>' : ''}`;
+  el.innerHTML = `${icon(error ? 'circle-alert' : 'check')}<span>${esc(message)}</span>${undo ? '<button type="button" data-act="undo">Undo</button>' : ''}`;
   el.hidden = false;
   el._undo = undo;
   clearTimeout(toastTimer);
@@ -642,11 +732,16 @@ async function rescan(id, fetchFirst) {
 function openRepo(id, { toggle = true } = {}) {
   const r = repoById(id); if (!r) return;
   const wanted = tabOf(r);
-  if (state.tab !== wanted) { state.tab = wanted; state.domain = 'all'; state.stage = null; state.q = ''; $('search').value = ''; }
+  // A jump must always land on its repo, so filters that would hide the row are cleared first.
+  // A repo that is already in view keeps the person's search, area and stage filters.
+  const hidden = !toggle && !visibleRepos().some(x => x.id === id);
+  if (state.tab !== wanted || hidden) { state.tab = wanted; state.domain = 'all'; state.stage = null; state.q = ''; $('search').value = ''; }
   state.openId = toggle && state.openId === id ? null : id;
   state.selId = id;
   render();
-  document.querySelector(`.row[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  const row = document.querySelector(`.row[data-id="${CSS.escape(id)}"]`);
+  row?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  if (!toggle) row?.querySelector('button, a, summary')?.focus({ preventScroll: true });
 }
 
 function clearFilters() {
@@ -674,7 +769,8 @@ document.addEventListener('click', ev => {
   else if (act === 'fetch') rescan(id, true);
   else if (act === 'more') { state.more.has(el.dataset.key) ? state.more.delete(el.dataset.key) : state.more.add(el.dataset.key); renderList(); }
   else if (act === 'clear') clearFilters();
-  else if (act === 'retry') load().catch(() => {});
+  else if (act === 'retry') retry();
+  else if (act === 'refresh') refresh();
   else if (act === 'undo') { const fn = $('toast')._undo; $('toast').hidden = true; fn?.(); }
   else if (act === 'park-all') {
     const rows = visibleRepos();
@@ -700,8 +796,8 @@ async function showHistory() {
 $('refresh').addEventListener('click', refresh);
 $('history').addEventListener('click', showHistory);
 $('help').addEventListener('click', () => $('keys').showModal());
-$('search').addEventListener('input', ev => { state.q = ev.target.value; renderList(); });
-$('domain').addEventListener('change', ev => { state.domain = ev.target.value; savePrefs(); renderList(); });
+$('search').addEventListener('input', ev => { state.q = ev.target.value; renderControls(); renderList(); });
+$('domain').addEventListener('change', ev => { state.domain = ev.target.value; savePrefs(); renderControls(); renderList(); });
 $('sort').addEventListener('change', ev => { state.sort = ev.target.value; savePrefs(); renderList(); });
 document.addEventListener('focusout', ev => { if (ev.target.dataset?.note) saveNote(ev.target); });
 
@@ -749,7 +845,4 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && state.view && isStale() && !state.offline) refresh();
 });
 
-load().catch(() => {
-  $('headline').textContent = 'Finish Line is not running.';
-  $('subline').textContent = 'Start it by double-clicking “Finish Line.cmd”, then reload this page.';
-});
+load().catch(showDown);

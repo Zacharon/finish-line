@@ -75,16 +75,22 @@ export function parseStatus(output, { maxFiles = 60 } = {}) {
     branch: null, detached: false, oid: null, initial: false, upstream: null, ahead: 0, behind: 0,
     stash: 0, staged: 0, unstaged: 0, untracked: 0, conflicted: 0, changed: 0, files: [],
   };
-  const tokens = output.split('\0');
-  const push = (path, kind) => {
+  const keepDetail = () => {
     out.changed++;
-    if (out.files.length < maxFiles) out.files.push({ path, kind });
+    return out.files.length < maxFiles;
   };
-  for (let i = 0; i < tokens.length; i++) {
-    const t = tokens[i];
-    if (!t) continue;
-    if (t.startsWith('# ')) {
-      const [, key, ...rest] = t.split(' ');
+
+  let next = 0;
+  while (next < output.length) {
+    const start = next;
+    const delimiter = output.indexOf('\0', start);
+    const end = delimiter === -1 ? output.length : delimiter;
+    next = end + 1;
+    if (start === end) continue;
+
+    const type = output[start];
+    if (type === '#' && output[start + 1] === ' ') {
+      const [, key, ...rest] = output.slice(start, end).split(' ');
       const value = rest.join(' ');
       if (key === 'branch.oid') { out.initial = value === '(initial)'; out.oid = out.initial ? null : value; }
       else if (key === 'branch.head') { out.detached = value === '(detached)'; out.branch = out.detached ? null : value; }
@@ -93,25 +99,29 @@ export function parseStatus(output, { maxFiles = 60 } = {}) {
         const m = /\+(\d+) -(\d+)/.exec(value);
         if (m) { out.ahead = Number(m[1]); out.behind = Number(m[2]); }
       } else if (key === 'stash') out.stash = Number(value) || 0;
-      continue;
-    }
-    const type = t[0];
-    if (type === '?') { out.untracked++; push(t.slice(2), 'untracked'); continue; }
-    if (type === '!') continue;
-    if (type === '1' || type === '2') {
-      // "1 XY sub mH mI mW hH hI path" (8 fields before the path); "2 ..." has one extra score field.
-      const fieldsBeforePath = type === '1' ? 8 : 9;
-      const xy = t.slice(2, 4);
-      const path = splitAfter(t, fieldsBeforePath);
-      if (type === '2') i++; // skip the original path of a rename
-      const staged = xy[0] !== '.';
-      const unstaged = xy[1] !== '.';
+    } else if (type === '?') {
+      out.untracked++;
+      if (keepDetail()) out.files.push({ path: output.slice(start + 2, end), kind: 'untracked' });
+    } else if (type === '1' || type === '2') {
+      const staged = start + 2 >= end || output[start + 2] !== '.';
+      const unstaged = start + 3 >= end || output[start + 3] !== '.';
       if (staged) out.staged++;
       if (unstaged) out.unstaged++;
-      push(path, staged && !unstaged ? 'staged' : 'modified');
-      continue;
+      if (keepDetail()) {
+        // The rename score adds a field before the destination path.
+        const fieldsBeforePath = type === '1' ? 8 : 9;
+        const path = splitAfter(output.slice(start, end), fieldsBeforePath);
+        out.files.push({ path, kind: staged && !unstaged ? 'staged' : 'modified' });
+      }
+      if (type === '2') {
+        // A rename source is a path, even when its first characters look like a status record.
+        const sourceEnd = output.indexOf('\0', next);
+        next = sourceEnd === -1 ? output.length : sourceEnd + 1;
+      }
+    } else if (type === 'u') {
+      out.conflicted++;
+      if (keepDetail()) out.files.push({ path: splitAfter(output.slice(start, end), 10), kind: 'conflict' });
     }
-    if (type === 'u') { out.conflicted++; push(splitAfter(t, 10), 'conflict'); continue; }
   }
   return out;
 }

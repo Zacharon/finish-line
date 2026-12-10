@@ -20,6 +20,12 @@ export async function scanAll(cfg, { onProgress = () => {}, git } = {}) {
   const scratch = mkdtempSync(join(tmpdir(), 'finishline-objects-'));
   try {
     const found = discover(cfg);
+    const linkedByMain = new Map();
+    for (const worktree of found.linked) {
+      const main = pathKey(worktree.main);
+      if (!linkedByMain.has(main)) linkedByMain.set(main, []);
+      linkedByMain.get(main).push(worktree);
+    }
     const total = found.repos.length;
     let done = 0;
     onProgress({ type: 'start', total });
@@ -29,7 +35,7 @@ export async function scanAll(cfg, { onProgress = () => {}, git } = {}) {
     const repos = await Promise.all(found.repos.map(entry => repoPool(async () => {
       let repo;
       try {
-        repo = await scanRepo(cfg, entry, { git, scratch, discoveredLinked: found.linked });
+        repo = await scanRepo(cfg, entry, { git, scratch, discoveredLinked: linkedByMain.get(pathKey(entry.dir)) || [] });
       } catch (err) {
         repo = baseRepo(cfg, entry);
         repo.error = { code: 'scan-error', message: String(err?.message || err).slice(0, 300) };
@@ -66,7 +72,9 @@ export async function scanOne(cfg, id, { git } = {}) {
   if (!entry) return null;
   const scratch = mkdtempSync(join(tmpdir(), 'finishline-objects-'));
   try {
-    const repo = await scanRepo(cfg, entry, { git, scratch, discoveredLinked: found.linked });
+    const main = pathKey(entry.dir);
+    const discoveredLinked = found.linked.filter(worktree => pathKey(worktree.main) === main);
+    const repo = await scanRepo(cfg, entry, { git, scratch, discoveredLinked });
     repo.kind = repoKind(repo, resolveOwners(cfg, [repo]));
     return repo;
   } finally {
@@ -146,7 +154,7 @@ async function scanRepo(cfg, entry, { git, scratch, discoveredLinked }) {
   // Folders that claim to be this repo's worktree but that the repo no longer knows about.
   const visited = new Set(targets.map(t => pathKey(t.path)));
   for (const l of discoveredLinked) {
-    if (pathKey(l.main) !== pathKey(entry.dir) || visited.has(pathKey(l.dir))) continue;
+    if (visited.has(pathKey(l.dir))) continue;
     repo.checkouts.push({
       path: l.dir, rel: relTo(cfg.root, l.dir) || l.dir, main: false, branch: null, detached: false, oid: null,
       changed: 0, staged: 0, unstaged: 0, untracked: 0, conflicted: 0, stash: 0, files: [], newestChangeAt: null,
@@ -163,8 +171,10 @@ async function scanRepo(cfg, entry, { git, scratch, discoveredLinked }) {
     return repo;
   }
 
-  // A question git failed to answer must never read as "nothing to report".
-  const incomplete = [];
+  // A question git failed to answer must never read as "nothing to report". Main checkout
+  // failures return above; here linked checkout failures coexist with any other known evidence.
+  const incomplete = repo.checkouts.filter(c => c.error)
+    .map(c => `${c.rel} could not be read: ${c.error.message}`);
   const failed = (what, res) => incomplete.push(`${what}: ${explainGitError(res, entry.dir).message}`);
 
   // "Done" means merged into the remote's default branch. When this clone does not record which
@@ -246,11 +256,11 @@ async function scanRepo(cfg, entry, { git, scratch, discoveredLinked }) {
     }
   }
 
-  // Squash merges leave a branch "ahead" forever even though its work is in the default branch.
-  // Merging the branch into the base and getting the base back unchanged proves nothing is left.
-  if (baseRef && !repo.baseUncertain) {
+  // A squash can preserve a branch's content without preserving its commit history. Only use
+  // the tree check once a complete history query has established which tips are on a remote.
+  if (baseRef && !repo.baseUncertain && !repo.unpushedCapped && incomplete.length === 0) {
     const candidates = branches
-      .filter(b => b.tree && (b.baseAhead || 0) > 0)
+      .filter(b => !b.unpushedTip && b.tree && (b.baseAhead || 0) > 0)
       .sort((a, b) => (b.tipAt || 0) - (a.tipAt || 0))
       .slice(0, MAX_LANDED_CHECKS);
     // A real merge would run any custom merge driver the repo's git config defines: a program of

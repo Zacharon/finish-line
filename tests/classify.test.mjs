@@ -30,9 +30,9 @@ test('a repo sits at the earliest stage where it still has work', () => {
 });
 
 test('a branch whose work already landed counts for nothing', () => {
-  const s = classify(repo({ branches: [branch({ baseAhead: 4, landed: true }), branch({ name: 'b', unpushedTip: true, unpushedCount: 1, landed: true })] }));
+  const s = classify(repo({ branches: [branch({ baseAhead: 4, landed: true })] }));
   assert.equal(s.stage, 'done');
-  assert.equal(s.landed, 2);
+  assert.equal(s.landed, 1);
 });
 
 test('no remote means every commit is only on this PC', () => {

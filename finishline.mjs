@@ -82,7 +82,7 @@ function printBrief(v, all) {
   const now = Date.now();
   out(`Finish Line · ${v.root} · checked ${age(v.scannedAt, now)}`);
   out(headline(v.totals, now));
-  const visible = v.repos.filter(r => !r.copy && !v.triage[r.id]?.parked);
+  const visible = v.repos.filter(r => !r.copy && (all || !v.triage[r.id]?.parked));
   const rank = r => (v.triage[r.id]?.triage === 'focus' ? 0 : 1);
   for (const stage of ['unreadable', 'unsaved', 'local', 'pushed']) {
     const rows = visible.filter(r => r.summary.stage === stage)

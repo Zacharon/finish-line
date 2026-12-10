@@ -9,6 +9,9 @@ import { readState, applyCommands, recordReceipt, isParked, changedSinceParked }
 import { readNotes } from './notes.mjs';
 import { VERSION } from './config.mjs';
 
+// Older snapshots can label local-only commit history as landed. Rebuild those from Git.
+const CACHE_REVISION = 2;
+
 const globToRegex = glob => new RegExp('^' + glob.split('**').map(part =>
   part.split('*').map(s => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')).join('.*') + '$', 'i');
 
@@ -23,7 +26,9 @@ export function readCache(cfg) {
   try {
     const scan = JSON.parse(readFileSync(join(cfg.dataDir, 'cache.json'), 'utf8'));
     // A cache from another root or version would describe the wrong thing.
-    if (scan.version === VERSION && scan.root === cfg.root) return markCopies(cfg, scan);
+    if (scan.cacheRevision === CACHE_REVISION && scan.version === VERSION && scan.root === cfg.root) {
+      return markCopies(cfg, scan);
+    }
   } catch { /* no cache yet */ }
   return emptyScan(cfg);
 }
@@ -31,7 +36,7 @@ export function readCache(cfg) {
 function writeCache(cfg, scan) {
   mkdirSync(cfg.dataDir, { recursive: true });
   const tmp = join(cfg.dataDir, `cache.${process.pid}.tmp`);
-  writeFileSync(tmp, JSON.stringify(scan));
+  writeFileSync(tmp, JSON.stringify({ ...scan, cacheRevision: CACHE_REVISION }));
   renameSync(tmp, join(cfg.dataDir, 'cache.json'));
 }
 
@@ -42,9 +47,11 @@ export async function runScan(cfg, onProgress) {
 }
 
 export async function rescanRepo(cfg, id) {
-  const scan = readCache(cfg);
   const repo = await scanOne(cfg, id);
   if (!repo) return null;
+  // Read the current snapshot after Git returns, so overlapping rechecks in this process merge
+  // into the cache that exists when they finish. Keep the read and replacement synchronous.
+  const scan = readCache(cfg);
   const i = scan.repos.findIndex(r => r.id === id);
   if (i === -1) scan.repos.push(repo); else scan.repos[i] = repo;
   markCopies(cfg, scan);

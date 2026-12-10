@@ -2,8 +2,10 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { scanAll, scanOne } from '../src/scan.mjs';
+import { readCache, runScan, view } from '../src/core.mjs';
+import { agentPrompt } from '../src/brief.mjs';
 import { git, tempDir, makeRepo, commit, write, testConfig, listing, cleanup } from './helpers.mjs';
 
 let root, cfg, scan, before_;
@@ -119,6 +121,35 @@ test('a squash-merged branch is recognised as already across', () => {
   assert.equal(b.landed, true);
   assert.equal(r.summary.stage, 'done');
   assert.equal(r.summary.landed, 1);
+});
+
+test('a matching tree cannot hide commits that exist only on this PC', async () => {
+  const folder = tempDir('same-tree-');
+  const path = makeRepo(folder, 'reverted', { remote: true });
+  git(path, 'checkout', '-q', '-b', 'topic');
+  commit(path, 'README.md', 'work worth keeping in history\n');
+  git(path, 'revert', '--no-edit', 'HEAD');
+  git(path, 'checkout', '-q', 'main');
+  assert.equal(git(path, 'rev-parse', 'topic^{tree}'), git(path, 'rev-parse', 'main^{tree}'));
+
+  const config = testConfig(folder);
+  const r = await scanOne(config, 'reverted');
+  assert.equal(r.summary.stage, 'local');
+  assert.deepEqual([r.summary.local.commits, r.summary.landed], [2, 0]);
+  const topic = r.branches.find(b => b.name === 'topic');
+  assert.equal(topic.unpushedTip, true);
+  assert.notEqual(topic.landed, true);
+
+  await runScan(config);
+  const report = view(config);
+  assert.equal(report.totals.local, 1);
+  assert.match(agentPrompt(report.repos[0]), /Branches not on a remote: topic/);
+
+  const cachePath = join(config.dataDir, 'cache.json');
+  const legacy = JSON.parse(readFileSync(cachePath, 'utf8'));
+  delete legacy.cacheRevision;
+  writeFileSync(cachePath, JSON.stringify(legacy));
+  assert.equal(readCache(config).scannedAt, null, 'a pre-fix cache is rebuilt on the next full check');
 });
 
 test('the scan leaves a repository exactly as it found it', () => {
