@@ -17,7 +17,7 @@ deployed or published. Built and checked by Claude (Fable 5.2); the owner has no
 | Layout | No horizontal overflow at 1440 px and 390 px, light and dark, list and open detail |
 | Editor launch on Windows | Test starts a stand-in `.cmd` editor through the real `cmd.exe` path and reads back the folder argument, including a name with spaces |
 
-Screenshots (retaken 2026-12-01 against the synthetic demo workspace, not real data): [overview, light](screenshots/overview-light.png), [detail](screenshots/detail-light.png),
+Screenshots (retaken 2026-12-14 after the interface update, against the synthetic demo workspace, not real data): [overview, light](screenshots/overview-light.png), [detail](screenshots/detail-light.png),
 [overview, dark](screenshots/overview-dark.png), [phone width](screenshots/overview-phone.png).
 
 ## Not run

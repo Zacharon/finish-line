@@ -13,15 +13,55 @@ Point it at the folder that holds your repositories. Every repository under it i
 
 A repo is listed at the earliest stage where it still has work.
 
+![The Finish Line page: four unfinished repos, each placed in the column for the stage it reached](evidence/screenshots/overview-light.png)
+
+<details>
+<summary>More screenshots: one repo opened, dark theme, phone width</summary>
+
+![One repo opened: the changed files, where they are, and the actions offered](evidence/screenshots/detail-light.png)
+![The same page in the dark theme](evidence/screenshots/overview-dark.png)
+![The page at phone width](evidence/screenshots/overview-phone.png)
+
+</details>
+
+The screenshots use a made-up demo workspace (`node scripts/demo-workspace.mjs <empty-folder>`), not real repositories.
+
+## Quick start
+
+You need Node 20 or newer and git. There is nothing to install: no dependencies, no build step.
+
+```sh
+git clone https://github.com/Zacharon/finish-line.git
+cd finish-line
+node finishline.mjs        # or: npm start
+```
+
+This starts a small server on 127.0.0.1 if one is not already running and opens the page in your
+browser. `node finishline.mjs stop` stops it.
+
+On Windows you can also double-click **`Finish Line.cmd`**, which runs the same command.
+
+**Which folder it checks.** Without a config file, Finish Line checks the folder two levels above
+the clone. If you cloned it to `~/code/tools/finish-line`, it checks everything under `~/code`. If you cloned
+it to `~/code/finish-line`, that is your home folder, so set the folder yourself. To point it
+somewhere else, copy `finishline.config.example.json` to `finishline.config.json` and set
+`root` to the folder that holds your repositories (an absolute path, or one relative to the config
+file). See [Configuration](#configuration).
+
 ## Who wrote this
 
 AI coding agents (Claude, with a second model from another vendor reviewing) wrote the code,
 tests and docs under the owner's direction. The owner set the goal and the rules in
 [AGENTS.md](AGENTS.md), and decided what shipped. It was built on, and for, a Windows PC.
 
+## Status
+
+Version 1.0.0, the first public release. It is early: it has been run on one Windows PC, and
+macOS and Linux are untested. Bug reports and feedback are welcome in
+[Issues](https://github.com/Zacharon/finish-line/issues).
+
 ## Use it
 
-Double-click **`Finish Line.cmd`**. It starts a small local server if one is not running and opens the page.
 The page shows the last check instantly and re-checks in the background when that is more than 10 minutes old.
 A full check of 96 repos and 287 checkouts took between 25 and 70 seconds on the Windows PC it
 was built on, depending on what else the PC was doing.
@@ -99,17 +139,19 @@ node finishline.mjs stop               stop the local server
 - The squash-merge check runs on the 16 most recent candidate branches per repo; older ones stay
   listed as not merged, which errs on the side of showing work rather than hiding it.
 - A branch pushed under a different name on the remote is recognised by its commit, not its name.
-- Checked in headless Chromium on this PC. It has not yet had a week of real use; that is the
-  test that decides whether it stays.
+- Checked in headless Chromium on Windows. Firefox and Safari have not been tried.
 - Folders owned by another Windows account (some sandbox-created worktrees) cannot be read; the
   page says so and gives the git command that allows it, rather than bypassing git's check.
 
 ## Configuration
 
 Copy `finishline.config.example.json` to `finishline.config.json` (ignored by git) and edit it.
-Without a config file it checks the folder two levels above this one. Settings: `root` (folder to check), `copies` (glob patterns for evidence and
-scratch clones, shown on their own tab and left out of the totals), `notes`, `stateNotes`,
-`myOwners`, `editorCommand`, `port`, `staleMinutes`.
+Without a config file it checks the folder two levels above the clone. To keep the config
+somewhere else, set `FINISHLINE_CONFIG` to its path; `FINISHLINE_DATA` moves the `data/` folder.
+
+Settings: `root` (folder to check, relative to the config file or absolute), `copies` (glob
+patterns for evidence and scratch clones, shown on their own tab and left out of the totals),
+`notes`, `stateNotes`, `myOwners`, `editorCommand`, `port`, `staleMinutes`.
 
 ## Tests
 
@@ -117,7 +159,7 @@ scratch clones, shown on their own tab and left out of the totals), `notes`, `st
 npm test
 ```
 
-58 tests: parsers, the stage rules, the state store, a scan of real temporary git repositories
+61 tests: parsers, the stage rules, the state store, a scan of real temporary git repositories
 (one per situation), the browser adapter's security checks, browser/command-line parity, and a
 regression test for each defect the independent review reproduced.
 Evidence and the feature-standard gates are in [evidence/VERIFICATION.md](evidence/VERIFICATION.md).
