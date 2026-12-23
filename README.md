@@ -28,7 +28,7 @@ The screenshots use a made-up demo workspace (`node scripts/demo-workspace.mjs <
 
 ## Quick start
 
-You need Node 20 or newer and git. There is nothing to install: no dependencies, no build step.
+You need Node 22 or newer and git. There is nothing to install: no dependencies, no build step.
 
 ```sh
 git clone https://github.com/Zacharon/finish-line.git

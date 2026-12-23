@@ -5,7 +5,7 @@
   "description": "Where your work actually stands, read from git: not saved, not pushed, not merged.",
   "type": "module",
   "bin": { "finishline": "finishline.mjs" },
-  "engines": { "node": ">=20" },
+  "engines": { "node": ">=22" },
   "scripts": {
     "start": "node finishline.mjs",
     "serve": "node finishline.mjs serve",

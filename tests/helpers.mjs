@@ -1,10 +1,10 @@
 // Test helpers: throwaway git repositories that never see the developer's own git config.
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync, statSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync, statSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
-const scratch = mkdtempSync(join(tmpdir(), 'finishline-test-'));
+const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), 'finishline-test-')));
 const emptyConfig = join(scratch, 'gitconfig');
 writeFileSync(emptyConfig, '');
 Object.assign(process.env, {
