@@ -1,5 +1,5 @@
 // Configuration: where to look, what to skip, and where this tool keeps its own small state.
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, realpathSync } from 'node:fs';
 import { dirname, resolve, join, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -28,6 +28,14 @@ const DEFAULTS = {
   gitTimeoutMs: 30000,
 };
 
+/**
+ * git reports worktrees by their real path. If the root is a link or a Windows short name (RUNNER~1), the two never
+ * match: worktrees show up twice, and one that cannot be read is missed.
+ */
+function realFolder(path) {
+  try { return realpathSync.native(path); } catch { return path; } // a missing folder is reported later, by the name you gave
+}
+
 export function loadConfig(explicitPath) {
   const path = explicitPath || process.env.FINISHLINE_CONFIG || join(APP_DIR, 'finishline.config.json');
   let user = {};
@@ -44,7 +52,7 @@ export function loadConfig(explicitPath) {
   const base = dirname(path);
   cfg.configPath = path;
   cfg.configError = configError;
-  cfg.root = resolve(base, cfg.root).replaceAll('\\', '/');
+  cfg.root = realFolder(resolve(base, cfg.root)).replaceAll('\\', '/');
   cfg.dataDir = resolve(process.env.FINISHLINE_DATA || join(APP_DIR, 'data'));
   cfg.notes = (cfg.notes || []).map(n => ({ ...n, abs: isAbsolute(n.path) ? n.path : join(cfg.root, n.path) }));
   if (cfg.stateNotes?.dir) {
