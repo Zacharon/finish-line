@@ -1,5 +1,5 @@
 // Finish Line page. Draws what the local server reports and sends the owner's few commands back.
-import { agentPrompt, headlineParts, stageLines, describeReceipt, age, plural } from '/shared/brief.mjs';
+import { agentPrompt, headline, headlineParts, stageLines, describeReceipt, age, plural } from '/shared/brief.mjs';
 
 const $ = id => document.getElementById(id);
 const token = document.querySelector('meta[name="fl-token"]').content;
@@ -245,11 +245,8 @@ function renderLead() {
   }
   const parts = headlineParts(t);
   const unfinished = t.unsaved + t.local + t.noRemote + t.pushed + t.unreadable;
-  if (unfinished === 0) {
-    head.textContent = 'Everything is saved, pushed and merged.';
-  } else if (parts.length === 0) {
-    head.textContent = `${plural(t.unreadable, 'repo')} could not be read.`;
-    breakdown.textContent = 'Everything else is across the line.';
+  if (parts.length === 0) {
+    head.textContent = headline(t);
   } else {
     head.textContent = `${plural(unfinished, 'repo')} ${unfinished === 1 ? 'is' : 'are'} not finished.`;
     const text = parts.map(p => `<b class="num s-${p.stage}">${num(p.count)}</b> ${esc(p.text)}`);
@@ -269,7 +266,7 @@ function renderLead() {
   const across = t.done ? `${num(t.done)} ${t.done === 1 ? 'is' : 'are'} across the line` : '';
   const parked = t.parked ? `${num(t.parked)} ${t.parked === 1 ? 'is' : 'are'} parked` : '';
   let text = `${plural(t.repos, 'repo')} and ${plural(t.checkouts, 'checkout')} under ${esc(v.root)}.`;
-  if (across || parked) text += ` ${[across, parked].filter(Boolean).join(' and ')}.`;
+  if ((across || parked) && !(parked && parts.length === 0)) text += ` ${[across, parked].filter(Boolean).join(' and ')}.`;
   if (t.oldestUnsaved && Date.now() - t.oldestUnsaved.at > 3 * 86400000) {
     text += ` The unsaved work left longest is in <a href="#" data-act="jump" data-id="${esc(t.oldestUnsaved.id)}">${breakable(t.oldestUnsaved.name)}</a>, last touched ${age(t.oldestUnsaved.at)}.`;
   }

@@ -95,6 +95,8 @@ export function fingerprint(allRefs, checkouts) {
   for (const r of [...allRefs].sort((a, b) => (a.refname < b.refname ? -1 : 1))) h.update(`${r.refname}=${r.oid}\n`);
   for (const c of [...checkouts].sort((a, b) => (a.path < b.path ? -1 : 1))) {
     h.update(`${c.path}|${c.oid || ''}|${c.changed || 0}|${c.newestChangeAt || 0}|${c.operation || ''}|${c.error?.code || ''}\n`);
+    if (c.changeDigest) h.update(c.changeDigest);
+    else if (c.files?.length) h.update(JSON.stringify(c.files.map(f => [f.path, f.kind]).sort()));
   }
   return h.digest('hex').slice(0, 16);
 }

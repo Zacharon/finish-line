@@ -1,4 +1,5 @@
 // The scan: discover every checkout, ask git about each one, and classify the result.
+import { createHash } from 'node:crypto';
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -128,10 +129,15 @@ async function scanCheckout(cfg, git, target) {
     checkout.error = explainGitError(res, target.path);
     return checkout;
   }
-  Object.assign(checkout, parseStatus(res.stdout));
+  const changes = [];
+  Object.assign(checkout, parseStatus(res.stdout, { onFile: file => changes.push(file) }));
   checkout.operation = operationInProgress(target.gitDir);
   if (!target.main) checkout.stash = 0; // the stash is shared; count it once, on the main checkout
-  if (checkout.files.length) checkout.newestChangeAt = await newestChange(target.path, checkout.files);
+  if (changes.length) {
+    const digest = createHash('sha256');
+    checkout.newestChangeAt = await newestChange(target.path, changes, 40, digest);
+    checkout.changeDigest = digest.digest('hex');
+  }
   return checkout;
 }
 

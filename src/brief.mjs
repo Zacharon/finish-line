@@ -147,7 +147,12 @@ export function headlineParts(totals) {
 export function headline(totals) {
   if (totals.repos === 0) return 'No repositories found yet.';
   const parts = headlineParts(totals);
-  if (parts.length === 0) return totals.unreadable ? `${plural(totals.unreadable, 'repo')} could not be read.` : 'Everything is saved, pushed and merged.';
   const text = parts.map(p => `${p.count} ${p.text}`).join(', ').replace(/, ([^,]*)$/, ' and $1');
-  return `${text}.`;
+  const sentences = text ? [`${text}.`] : [];
+  if (totals.unreadable) sentences.push(`${plural(totals.unreadable, 'repo')} could not be read.`);
+  if (totals.parked) {
+    sentences.push(`${plural(totals.parked, 'repo')} ${totals.parked === 1 ? 'is' : 'are'} parked.`);
+    if (totals.done) sentences.push(`${plural(totals.done, 'repo')} ${totals.done === 1 ? 'is' : 'are'} complete.`);
+  }
+  return sentences.join(' ') || 'Everything is saved, pushed and merged.';
 }
