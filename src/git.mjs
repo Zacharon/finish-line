@@ -6,7 +6,7 @@
 // object directory instead of the repo's own.
 import { execFile } from 'node:child_process';
 import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { lstat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
 const SEP = '\x1f';
@@ -70,14 +70,20 @@ export function explainGitError(result, path) {
  * Parse `git status --porcelain=v2 --branch --show-stash -z`.
  * Entries are NUL-terminated; a rename entry is followed by one extra NUL-terminated original path.
  */
-export function parseStatus(output, { maxFiles = 60 } = {}) {
+export function parseStatus(output, { maxFiles = 60, onFile } = {}) {
   const out = {
     branch: null, detached: false, oid: null, initial: false, upstream: null, ahead: 0, behind: 0,
     stash: 0, staged: 0, unstaged: 0, untracked: 0, conflicted: 0, changed: 0, files: [],
   };
-  const keepDetail = () => {
+  // Read a path only when something will use it: the caller, or the display preview.
+  const wantsPath = () => {
     out.changed++;
-    return out.files.length < maxFiles;
+    return Boolean(onFile) || out.files.length < maxFiles;
+  };
+  const report = (path, kind) => {
+    const file = { path, kind };
+    onFile?.(file);
+    if (out.files.length < maxFiles) out.files.push(file);
   };
 
   let next = 0;
@@ -101,17 +107,16 @@ export function parseStatus(output, { maxFiles = 60 } = {}) {
       } else if (key === 'stash') out.stash = Number(value) || 0;
     } else if (type === '?') {
       out.untracked++;
-      if (keepDetail()) out.files.push({ path: output.slice(start + 2, end), kind: 'untracked' });
+      if (wantsPath()) report(output.slice(start + 2, end), 'untracked');
     } else if (type === '1' || type === '2') {
       const staged = start + 2 >= end || output[start + 2] !== '.';
       const unstaged = start + 3 >= end || output[start + 3] !== '.';
       if (staged) out.staged++;
       if (unstaged) out.unstaged++;
-      if (keepDetail()) {
+      if (wantsPath()) {
         // The rename score adds a field before the destination path.
         const fieldsBeforePath = type === '1' ? 8 : 9;
-        const path = splitAfter(output.slice(start, end), fieldsBeforePath);
-        out.files.push({ path, kind: staged && !unstaged ? 'staged' : 'modified' });
+        report(splitAfter(output.slice(start, end), fieldsBeforePath), staged && !unstaged ? 'staged' : 'modified');
       }
       if (type === '2') {
         // A rename source is a path, even when its first characters look like a status record.
@@ -120,7 +125,7 @@ export function parseStatus(output, { maxFiles = 60 } = {}) {
       }
     } else if (type === 'u') {
       out.conflicted++;
-      if (keepDetail()) out.files.push({ path: splitAfter(output.slice(start, end), 10), kind: 'conflict' });
+      if (wantsPath()) report(splitAfter(output.slice(start, end), 10), 'conflict');
     }
   }
   return out;
@@ -294,16 +299,28 @@ export function operationInProgress(gitDir) {
   return null;
 }
 
-/** Newest modification time among changed files: "when was this last touched?" */
-export async function newestChange(root, files, limit = 40) {
-  let newest = 0;
-  await Promise.all(files.slice(0, limit).map(async f => {
-    try {
-      const s = await stat(join(root, f.path));
-      newest = Math.max(newest, s.mtimeMs);
-    } catch { /* deleted files have no mtime */ }
-  }));
-  return newest ? Math.round(newest) : null;
+// Share the concurrency limit across linked checkouts. Read metadata only.
+const statPool = createPool(40);
+
+/** Visit every reported change, even when its path isn't in the display preview. */
+export async function newestChange(root, files, batchSize = 40, digest) {
+  if (!Number.isSafeInteger(batchSize) || batchSize < 1) throw new RangeError('Invalid batch size');
+  let newest = null;
+  const ordered = [...files].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+  for (let i = 0; i < ordered.length; i += batchSize) {
+    const batch = ordered.slice(i, i + batchSize);
+    const stats = await Promise.all(batch.map(f => statPool(async () => {
+      try { return await lstat(join(root, f.path)); }
+      catch (error) { return { error: error.code || 'unknown' }; }
+    })));
+    // Hash in path order, independent of the order in which the reads finished.
+    stats.forEach((s, j) => {
+      const { path, kind } = batch[j];
+      digest?.update(JSON.stringify([path, kind, s.mtimeMs, s.size, s.error]));
+      if (!s.error) newest = newest === null ? s.mtimeMs : Math.max(newest, s.mtimeMs);
+    });
+  }
+  return newest === null ? null : Math.round(newest);
 }
 
 export function mtimeOrNull(path) {

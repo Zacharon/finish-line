@@ -159,7 +159,7 @@ patterns for evidence and scratch clones, shown on their own tab and left out of
 npm test
 ```
 
-61 tests: parsers, the stage rules, the state store, a scan of real temporary git repositories
+67 tests: parsers, the stage rules, the state store, a scan of real temporary git repositories
 (one per situation), the browser adapter's security checks, browser/command-line parity, and a
 regression test for each defect the independent review reproduced.
 Evidence and the feature-standard gates are in [evidence/VERIFICATION.md](evidence/VERIFICATION.md).
